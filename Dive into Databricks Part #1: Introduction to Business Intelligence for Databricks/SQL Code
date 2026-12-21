@@ -1,0 +1,63 @@
+-- =============================================================
+Query #1: Top 10 Cities with the Greatest Temperature Swings
+-- =============================================================
+WITH daily_swing AS (
+  SELECT
+    city_name,
+    country_code,
+    CAST(date AS DATE) AS obs_date,
+    DATE_TRUNC('month', date) AS obs_month,
+    MAX(temperature) - MIN(temperature) AS swing_f
+  FROM samples.accuweather.historical_hourly_imperial
+  WHERE date >= '2024-06-01' AND date < '2024-09-01'
+    AND temperature IS NOT NULL
+  GROUP BY city_name, country_code, CAST(date AS DATE), DATE_TRUNC('month', date)
+),
+ranked AS (
+  SELECT
+    obs_month,
+    city_name,
+    country_code,
+    ROUND(AVG(swing_f), 2) AS avg_daily_swing_f,
+    COUNT(DISTINCT obs_date) AS days_observed,
+    ROW_NUMBER() OVER (PARTITION BY obs_month ORDER BY AVG(swing_f) DESC) AS month_rank
+  FROM daily_swing
+  GROUP BY obs_month, city_name, country_code
+)
+SELECT
+  obs_month,
+  month_rank,
+  city_name,
+  country_code,
+  avg_daily_swing_f,
+  days_observed
+FROM ranked
+WHERE month_rank <= 10
+ORDER BY obs_month, month_rank
+
+-- =============================================================
+Query #2: Top 50 Cities with Greatest Gaps in Temperature Accuracy
+-- =============================================================
+WITH fc AS (
+  SELECT city_name, country_code, datetime_valid_local AS ts, temperature AS forecast_temp
+  FROM samples.accuweather.forecast_hourly_imperial
+  WHERE temperature IS NOT NULL
+),
+hist AS (
+  SELECT city_name, country_code, date AS ts, temperature AS actual_temp
+  FROM samples.accuweather.historical_hourly_imperial
+  WHERE temperature IS NOT NULL
+)
+SELECT
+  f.city_name,
+  f.country_code,
+  ROUND(AVG(ABS(f.forecast_temp - h.actual_temp)), 2) AS avg_abs_gap_f,
+  ROUND(AVG(f.forecast_temp - h.actual_temp), 2)      AS avg_signed_gap_f,
+  COUNT(*) AS matched_hours
+FROM fc f
+JOIN hist h
+  ON f.city_name = h.city_name
+ AND f.country_code = h.country_code
+ AND f.ts = h.ts
+GROUP BY f.city_name, f.country_code
+ORDER BY avg_abs_gap_f DESC
